@@ -1,0 +1,298 @@
+package com.decapussystems.famille.enfant
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+
+/**
+ * Ecran unique :
+ *  - si l'appareil n'est pas encore appaire, affiche un petit formulaire natif
+ *    pour saisir le code d'association (meme API /api/pair que le site web) ;
+ *  - une fois appaire, affiche l'application web DECAPUS Famille (cote enfant)
+ *    dans une WebView, avec la session injectee automatiquement, et demarre le
+ *    service de localisation en arriere-plan qui tourne independamment de
+ *    cette WebView (donc meme app fermee/telephone verrouille).
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: SharedPreferences
+    private lateinit var root: LinearLayout
+    private var webView: WebView? = null
+
+    private val requestPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            onForegroundPermissionsResult()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        setContentView(root)
+
+        if (prefs.getString(KEY_TOKEN, null) != null) {
+            showWebView()
+            ensureForegroundPermissions()
+        } else {
+            showPairingUi()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Si on revient des reglages systeme (apres avoir autorise la
+        // localisation en arriere-plan ou la batterie), on reprend la suite.
+        if (prefs.getString(KEY_TOKEN, null) != null && webView != null) {
+            checkBackgroundLocationThenStart()
+        }
+    }
+
+    // ---------- Ecran d'appairage ----------
+
+    private fun showPairingUi() {
+        root.removeAllViews()
+        val density = resources.displayMetrics.density
+        val pad = (24 * density).toInt()
+        root.setPadding(pad, pad * 3, pad, pad)
+
+        val title = TextView(this).apply {
+            text = "DECAPUS Famille"
+            textSize = 22f
+            gravity = Gravity.CENTER
+        }
+        val subtitle = TextView(this).apply {
+            text = "Entre le code a 6 chiffres affiche dans l'application d'un parent."
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, pad, 0, pad)
+        }
+        val input = EditText(this).apply {
+            hint = "123456"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            gravity = Gravity.CENTER
+            textSize = 20f
+        }
+        val status = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, pad / 2, 0, 0)
+        }
+        val button = Button(this).apply {
+            text = "Associer cet appareil"
+            setPadding(0, pad / 2, 0, 0)
+        }
+        button.setOnClickListener {
+            val code = input.text.toString().trim()
+            if (code.isEmpty()) {
+                status.text = "Entre le code."
+                return@setOnClickListener
+            }
+            button.isEnabled = false
+            status.text = "Connexion..."
+            Thread {
+                val result = NetUtil.postJson("/api/pair", JSONObject().put("pairingCode", code))
+                runOnUiThread {
+                    val json = result.json()
+                    if (result.isOk() && json != null) {
+                        prefs.edit()
+                            .putString(KEY_TOKEN, json.optString("token"))
+                            .putString(KEY_CHILD_ID, json.optString("childId"))
+                            .putString(KEY_NAME, json.optString("name"))
+                            .apply()
+                        showWebView()
+                        ensureForegroundPermissions()
+                    } else {
+                        val err = json?.optString("error") ?: "Code invalide ou deja utilise."
+                        status.text = err
+                        button.isEnabled = true
+                    }
+                }
+            }.start()
+        }
+
+        root.addView(title)
+        root.addView(subtitle)
+        root.addView(input)
+        root.addView(button)
+        root.addView(status)
+    }
+
+    // ---------- Vue principale (WebView vers le site DECAPUS Famille) ----------
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showWebView() {
+        root.removeAllViews()
+        val wv = WebView(this)
+        webView = wv
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        wv.settings.javaScriptEnabled = true
+        wv.settings.domStorageEnabled = true
+        wv.settings.geolocationEnabled = true
+        wv.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                injectSession()
+            }
+        }
+        root.addView(wv)
+        wv.loadUrl(API_BASE)
+    }
+
+    /** Injecte la session enfant dans localStorage, au meme format que le site web. */
+    private fun injectSession() {
+        val token = prefs.getString(KEY_TOKEN, null) ?: return
+        val childId = prefs.getString(KEY_CHILD_ID, null) ?: return
+        val name = prefs.getString(KEY_NAME, "") ?: ""
+
+        val session = JSONObject()
+            .put("mode", "child")
+            .put("token", token)
+            .put("childId", childId)
+            .put("name", name)
+
+        // JSONObject.toString() echappe deja les guillemets internes ; on
+        // echappe en plus les apostrophes pour l'inserer dans une chaine JS
+        // entre apostrophes simples.
+        val sessionJsLiteral = session.toString().replace("\\", "\\\\").replace("'", "\\'")
+        val js = """
+            (function() {
+                try {
+                    var current = localStorage.getItem('$WEB_SESSION_LS_KEY');
+                    var desired = '$sessionJsLiteral';
+                    if (current !== desired) {
+                        localStorage.setItem('$WEB_SESSION_LS_KEY', desired);
+                        location.reload();
+                    }
+                } catch (e) {}
+            })();
+        """.trimIndent()
+        webView?.evaluateJavascript(js, null)
+    }
+
+    // ---------- Permissions et service de localisation en arriere-plan ----------
+
+    private fun ensureForegroundPermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            requestPermLauncher.launch(missing.toTypedArray())
+        } else {
+            onForegroundPermissionsResult()
+        }
+    }
+
+    private fun onForegroundPermissionsResult() {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!fineGranted) {
+            Toast.makeText(
+                this,
+                "La localisation est necessaire pour ta securite. Reactive-la dans les reglages.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        checkBackgroundLocationThenStart()
+    }
+
+    private fun checkBackgroundLocationThenStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val bgGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!bgGranted) {
+                showBackgroundLocationDialog()
+                return
+            }
+        }
+        requestIgnoreBatteryOptimizations()
+        startLocationService()
+    }
+
+    private fun showBackgroundLocationDialog() {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("Une derniere autorisation")
+            .setMessage(
+                "Pour que tes parents puissent te localiser meme quand l'application " +
+                    "est fermee, choisis \"Autoriser tout le temps\" sur l'ecran suivant."
+            )
+            .setCancelable(false)
+            .setPositiveButton("Continuer") { _, _ ->
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null)
+                )
+                startActivity(intent)
+            }
+            .show()
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } catch (_: Exception) {
+                // Certains constructeurs (ex. certains MIUI/EMUI) bloquent cette
+                // action ; ce n'est pas bloquant pour le fonctionnement de base.
+            }
+        }
+    }
+
+    private fun startLocationService() {
+        val intent = Intent(this, LocationForegroundService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+}

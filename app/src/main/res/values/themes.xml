@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Decapus" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">#FF6B57</item>
+        <item name="colorPrimaryDark">#D9492E</item>
+        <item name="android:windowBackground">#FBF5EC</item>
+    </style>
+</resources>
