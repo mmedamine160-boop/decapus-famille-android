@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -33,3 +36,17 @@ jobs:
           name: decapus-famille-enfant-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Renommer l'APK pour le lien stable
+        run: cp app/build/outputs/apk/debug/app-debug.apk decapus-famille.apk
+
+      - name: Publier un lien de telechargement direct et stable
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Derniere version
+          body: APK compile automatiquement a chaque mise a jour. Lien direct ci-dessous.
+          files: decapus-famille.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
