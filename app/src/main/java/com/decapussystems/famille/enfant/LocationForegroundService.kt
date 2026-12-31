@@ -4,11 +4,14 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -17,6 +20,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -36,6 +40,8 @@ class LocationForegroundService : Service() {
 
     private lateinit var fusedClient: FusedLocationProviderClient
     private var callback: LocationCallback? = null
+    private val pollHandler = Handler(Looper.getMainLooper())
+    private var pollRunnable: Runnable? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -56,7 +62,84 @@ class LocationForegroundService : Service() {
             return START_NOT_STICKY
         }
         startLocationUpdates()
+        startCommandPolling()
         return START_STICKY
+    }
+
+    // ---------- Sondage des commandes a distance (verrouillage / blocage) ----------
+
+    private fun startCommandPolling() {
+        if (pollRunnable != null) return // deja demarre
+        val runnable = object : Runnable {
+            override fun run() {
+                Thread { pollCommandsOnce() }.start()
+                pollHandler.postDelayed(this, COMMAND_POLL_INTERVAL_MS)
+            }
+        }
+        pollRunnable = runnable
+        pollHandler.post(runnable)
+    }
+
+    private fun pollCommandsOnce() {
+        val token = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_TOKEN, null)
+            ?: return
+        val result = NetUtil.getJson("/api/remote?resource=commands", token)
+        val json = result.json() ?: return
+
+        val commands = json.optJSONArray("commands")
+        if (commands != null) {
+            for (i in 0 until commands.length()) {
+                val cmd = commands.optJSONObject(i) ?: continue
+                val id = cmd.optString("id", null) ?: continue
+                when (cmd.optString("type")) {
+                    "lock_screen" -> lockScreenNow()
+                    // "close_app" : l'application visee est deja ajoutee par le
+                    // serveur a restrictions.blockedApps (bloquage continu, voir
+                    // plus bas) — la commande elle-meme ne demande pas d'action
+                    // immediate supplementaire, on la marque juste comme traitee.
+                }
+                markCommandDone(token, id)
+            }
+        }
+
+        val restrictions = json.optJSONObject("restrictions")
+        if (restrictions != null) {
+            if (restrictions.optBoolean("lockActive", false)) {
+                lockScreenNow()
+            }
+            // blockedApps est un tableau de noms de package (chaines simples),
+            // pas d'objets — voir addBlockedApp() dans api/_db.js.
+            val blockedApps = restrictions.optJSONArray("blockedApps") ?: JSONArray()
+            getSharedPreferences(BLOCK_PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_BLOCKED_PACKAGES, blockedApps.toString())
+                .apply()
+        }
+    }
+
+    private fun markCommandDone(token: String, id: String) {
+        // On utilise volontairement POST (et non PATCH) : certaines
+        // surcouches Android (MIUI/HyperOS) empechent HttpURLConnection de
+        // forcer la methode PATCH par reflexion. Le serveur accepte ce repli
+        // explicitement pour cette raison (voir api/remote.js).
+        NetUtil.postJson(
+            "/api/remote",
+            JSONObject().put("resource", "commands").put("id", id),
+            token
+        )
+    }
+
+    private fun lockScreenNow() {
+        try {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val admin = DecapusDeviceAdminReceiver.componentName(this)
+            if (dpm.isAdminActive(admin)) {
+                dpm.lockNow()
+            }
+        } catch (_: Exception) {
+            // Si l'administrateur de l'appareil n'est pas actif, on ne peut
+            // rien faire de plus ici ; MainActivity redemandera l'activation
+            // a la prochaine ouverture de l'application par l'enfant.
+        }
     }
 
     private fun buildNotification(): Notification {
@@ -80,6 +163,7 @@ class LocationForegroundService : Service() {
     }
 
     private fun startLocationUpdates() {
+        if (callback != null) return // deja en cours (onStartCommand peut etre appele plusieurs fois)
         if (ActivityCompat.checkSelfPermission(
                 this, android.Manifest.permission.ACCESS_FINE_LOCATION
             ) != PackageManager.PERMISSION_GRANTED
@@ -121,11 +205,14 @@ class LocationForegroundService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         callback?.let { fusedClient.removeLocationUpdates(it) }
+        pollRunnable?.let { pollHandler.removeCallbacks(it) }
+        pollRunnable = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
         const val NOTIF_ID = 4821
+        const val COMMAND_POLL_INTERVAL_MS = 15_000L
     }
 }

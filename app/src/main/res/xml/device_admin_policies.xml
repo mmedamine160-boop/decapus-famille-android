@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Politiques minimales demandees pour le statut d'administrateur de
+  l'appareil. On ne demande QUE ce qui est necessaire pour verrouiller
+  l'ecran a distance (force-lock) : pas de controle de mot de passe, pas
+  d'effacement des donnees, pas de chiffrement force, etc.
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <force-lock />
+    </uses-policies>
+</device-admin>

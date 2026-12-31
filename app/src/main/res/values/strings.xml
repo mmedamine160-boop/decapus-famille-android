@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">DECAPUS Famille</string>
+    <string name="accessibility_service_description">DECAPUS Famille utilise ce service uniquement pour detecter quand une application bloquee par tes parents est ouverte, afin de te ramener a l\'ecran d\'accueil. Aucun contenu affiche a l\'ecran n\'est lu ni enregistre.</string>
 </resources>

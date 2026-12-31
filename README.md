@@ -2,8 +2,9 @@
 
 Petite application Android qui enveloppe le site web [DECAPUS Famille](https://decapus-famille.vercel.app)
 et y ajoute ce que le web seul ne peut pas faire de maniere fiable :
-**la localisation en arriere-plan**, meme quand l'application est fermee ou
-le telephone verrouille.
+**la localisation en arriere-plan**, le **verrouillage d'ecran a distance**
+et le **blocage d'applications**, meme quand l'application est fermee ou le
+telephone verrouille.
 
 ## Comment ca marche
 
@@ -15,6 +16,15 @@ le telephone verrouille.
    continue d'envoyer la position au serveur toutes les ~15 secondes, meme
    app fermee — via une notification permanente et transparente, visible en
    permanence par l'enfant.
+4. Le meme service interroge aussi le serveur toutes les ~15 secondes pour
+   savoir si un parent a demande un **verrouillage d'ecran** (via
+   l'administrateur de l'appareil) ou si des **applications sont a bloquer**
+   (via le service d'accessibilite, qui ramene l'enfant a l'ecran d'accueil
+   des qu'une app bloquee s'ouvre).
+5. A l'installation, l'app demande successivement 4 autorisations : la
+   localisation, la localisation en arriere-plan, l'administrateur de
+   l'appareil et le service d'accessibilite. Chacune ouvre un ecran systeme ;
+   l'app reprend automatiquement la suite quand l'enfant revient dedans.
 
 ## Recuperer l'APK compile
 

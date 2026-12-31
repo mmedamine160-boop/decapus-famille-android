@@ -3,6 +3,7 @@ package com.decapussystems.famille.enfant
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -71,9 +72,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // Si on revient des reglages systeme (apres avoir autorise la
-        // localisation en arriere-plan ou la batterie), on reprend la suite.
+        // localisation en arriere-plan, la batterie, l'administrateur de
+        // l'appareil ou l'accessibilite), on reprend la suite de la chaine.
         if (prefs.getString(KEY_TOKEN, null) != null && webView != null) {
-            checkBackgroundLocationThenStart()
+            continueSetupFlow()
         }
     }
 
@@ -234,10 +236,19 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
-        checkBackgroundLocationThenStart()
+        continueSetupFlow()
     }
 
-    private fun checkBackgroundLocationThenStart() {
+    /**
+     * Enchaine, dans l'ordre, toutes les etapes necessaires au bon
+     * fonctionnement de l'application : localisation en arriere-plan,
+     * service de localisation, administrateur de l'appareil (verrouillage
+     * a distance) et service d'accessibilite (blocage d'applications).
+     * Chaque etape qui necessite un ecran systeme (Reglages) s'arrete la et
+     * sera reprise automatiquement par onResume() quand l'enfant reviendra
+     * dans l'application.
+     */
+    private fun continueSetupFlow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val bgGranted = ContextCompat.checkSelfPermission(
                 this, Manifest.permission.ACCESS_BACKGROUND_LOCATION
@@ -259,6 +270,90 @@ class MainActivity : AppCompatActivity() {
         // certainement au premier plan, on evite ce probleme.
         startLocationService()
         requestIgnoreBatteryOptimizations()
+
+        if (!isDeviceAdminActive()) {
+            showDeviceAdminDialog()
+            return
+        }
+        if (!isAccessibilityServiceEnabled()) {
+            showAccessibilityDialog()
+            return
+        }
+    }
+
+    // ---------- Administrateur de l'appareil (verrouillage a distance) ----------
+
+    private fun isDeviceAdminActive(): Boolean {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        return dpm.isAdminActive(DecapusDeviceAdminReceiver.componentName(this))
+    }
+
+    private fun showDeviceAdminDialog() {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("Autorisation pour le verrouillage d'ecran")
+            .setMessage(
+                "Pour que tes parents puissent verrouiller ton ecran a distance pour " +
+                    "ta securite, active DECAPUS Famille comme administrateur de " +
+                    "l'appareil sur l'ecran suivant."
+            )
+            .setCancelable(false)
+            .setPositiveButton("Continuer") { _, _ ->
+                val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                    putExtra(
+                        DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+                        DecapusDeviceAdminReceiver.componentName(this@MainActivity)
+                    )
+                    putExtra(
+                        DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                        "Permet a tes parents de verrouiller l'ecran a distance pour ta securite."
+                    )
+                }
+                try {
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        this,
+                        "Impossible d'ouvrir l'ecran d'administration de l'appareil.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .show()
+    }
+
+    // ---------- Service d'accessibilite (blocage d'applications) ----------
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val expected = "$packageName/${AppBlockAccessibilityService::class.java.canonicalName}"
+        val enabled = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    private fun showAccessibilityDialog() {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("Une derniere etape : blocage d'applications")
+            .setMessage(
+                "Pour que tes parents puissent bloquer certaines applications si " +
+                    "besoin, active le service \"DECAPUS Famille\" dans les " +
+                    "parametres d'accessibilite sur l'ecran suivant."
+            )
+            .setCancelable(false)
+            .setPositiveButton("Continuer") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        this,
+                        "Impossible d'ouvrir les parametres d'accessibilite.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .show()
     }
 
     private fun showBackgroundLocationDialog() {
