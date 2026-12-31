@@ -247,8 +247,18 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        requestIgnoreBatteryOptimizations()
+        // IMPORTANT : on demarre le service AVANT de proposer l'exemption de
+        // batterie. requestIgnoreBatteryOptimizations() ouvre un ecran systeme
+        // (startActivity), ce qui fait passer MainActivity en arriere-plan.
+        // Sur Android 12+ (et surtout Android 14, cible ici), demarrer un
+        // foreground service alors que l'appli n'est plus clairement au
+        // premier plan peut etre refuse par le systeme
+        // (ForegroundServiceStartNotAllowedException), et le service plante
+        // silencieusement avant meme d'afficher sa notification. En demarrant
+        // le service en tout premier, pendant que l'appli est encore
+        // certainement au premier plan, on evite ce probleme.
         startLocationService()
+        requestIgnoreBatteryOptimizations()
     }
 
     private fun showBackgroundLocationDialog() {
@@ -289,10 +299,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun startLocationService() {
         val intent = Intent(this, LocationForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (e: Exception) {
+            // Si le systeme refuse de demarrer le service a ce moment precis
+            // (rare, mais possible sur certains constructeurs/etats), on ne
+            // plante pas l'application : on reessaiera au prochain onResume()
+            // (par ex. si l'enfant rouvre l'app).
+            Toast.makeText(
+                this,
+                "Le partage de position en arriere-plan n'a pas pu demarrer. Rouvre l'application pour reessayer.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 }

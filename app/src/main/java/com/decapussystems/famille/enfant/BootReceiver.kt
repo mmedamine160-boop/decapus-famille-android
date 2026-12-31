@@ -18,10 +18,15 @@ class BootReceiver : BroadcastReceiver() {
         if (prefs.getString(KEY_TOKEN, null) == null) return
 
         val serviceIntent = Intent(context, LocationForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent)
-        } else {
-            context.startService(serviceIntent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
+        } catch (e: Exception) {
+            // Ne jamais planter sur un BroadcastReceiver : au pire, le service
+            // redemarrera a la prochaine ouverture de l'application par l'enfant.
         }
     }
 }

@@ -43,7 +43,18 @@ class LocationForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIF_ID, buildNotification())
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (e: Exception) {
+            // Le systeme peut refuser de demarrer un foreground service si
+            // l'application n'est plus consideree au premier plan au moment
+            // exact de l'appel (Android 12+). Sans ce try/catch, cette
+            // exception faisait planter le service silencieusement : aucune
+            // notification, aucune position envoyee, sans aucune trace visible
+            // pour l'enfant ou le parent.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startLocationUpdates()
         return START_STICKY
     }
