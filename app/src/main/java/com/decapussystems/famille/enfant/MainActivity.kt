@@ -43,6 +43,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var root: LinearLayout
     private var webView: WebView? = null
 
+    // Empeche d'empiler plusieurs fois le meme dialogue d'autorisation : sans
+    // cette protection, onResume() (qui s'execute a CHAQUE fois que l'activite
+    // redevient visible, y compris juste apres onCreate(), pas seulement au
+    // retour des reglages) pouvait recreer un nouveau dialogue identique
+    // par-dessus un precedent jamais ferme, donnant l'impression que le
+    // bouton "Continuer" ne faisait plus rien.
+    private var activeSetupDialog: AlertDialog? = null
+
     private val requestPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             onForegroundPermissionsResult()
@@ -249,6 +257,12 @@ class MainActivity : AppCompatActivity() {
      * dans l'application.
      */
     private fun continueSetupFlow() {
+        // Si un dialogue d'autorisation est deja a l'ecran (ex. : onResume()
+        // vient de se redeclencher alors que l'enfant n'a pas encore repondu
+        // au precedent), on ne fait rien de plus : on attend sa reponse au
+        // lieu d'empiler un second dialogue identique par-dessus.
+        if (activeSetupDialog?.isShowing == true) return
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val bgGranted = ContextCompat.checkSelfPermission(
                 this, Manifest.permission.ACCESS_BACKGROUND_LOCATION
@@ -290,7 +304,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDeviceAdminDialog() {
         if (isFinishing) return
-        AlertDialog.Builder(this)
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("Autorisation pour le verrouillage d'ecran")
             .setMessage(
                 "Pour que tes parents puissent verrouiller ton ecran a distance pour " +
@@ -334,7 +348,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAccessibilityDialog() {
         if (isFinishing) return
-        AlertDialog.Builder(this)
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("Une derniere etape : blocage d'applications")
             .setMessage(
                 "Pour que tes parents puissent bloquer certaines applications si " +
@@ -358,7 +372,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showBackgroundLocationDialog() {
         if (isFinishing) return
-        AlertDialog.Builder(this)
+        activeSetupDialog = AlertDialog.Builder(this)
             .setTitle("Une derniere autorisation")
             .setMessage(
                 "Pour que tes parents puissent te localiser meme quand l'application " +
